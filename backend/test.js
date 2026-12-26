@@ -1,0 +1,35 @@
+// Run with the server up and seeded: npm test (creates test data, so use a test database)
+require('dotenv').config();const assert=require('assert');
+const B=`http://localhost:${process.env.PORT||5000}/api`;
+const call=async(p,m='GET',body,t)=>{const r=await fetch(B+p,{method:m,headers:{'Content-Type':'application/json',...(t&&{Authorization:'Bearer '+t})},body:body&&JSON.stringify(body)});return [r.status,await r.json()]};
+(async()=>{
+ let n=0;const is=async(label,req,code)=>{const [s,d]=await req;assert.strictEqual(s,code,label+': '+JSON.stringify(d));console.log('PASS',label);n++;return d};
+ const user={name:'Test',email:`t${Date.now()}@example.com`,password:'Passw0rdTest'};
+ const {token}=await is('register',call('/auth/register','POST',user),201);
+ await is('duplicate email',call('/auth/register','POST',user),409);
+ await is('weak password',call('/auth/register','POST',{...user,password:'abc'}),400);
+ await is('login',call('/auth/login','POST',user),200);
+ await is('wrong password',call('/auth/login','POST',{...user,password:'nope'}),401);
+ await is('profile',call('/auth/me','GET',null,token),200);
+ await is('customer blocked from admin',call('/admin/stats','GET',null,token),403);
+ const a=(await is('admin login',call('/auth/login','POST',{email:process.env.ADMIN_EMAIL,password:process.env.ADMIN_PASSWORD}),200)).token;
+ const p=await is('add product',call('/products','POST',{name:'Test item',category:'Test',description:'x',price:100,stock:3},a),201);
+ await is('edit product',call('/products/'+p._id,'PUT',{price:150},a),200);
+ assert((await is('search and filter',call('/products?q=Test&category=Test&sort=low'),200)).length);
+ const body={key:'k'+Date.now(),items:[{product:p._id,qty:2,price:1}],customer:{name:'T',email:user.email,phone:'03001234567',address:'Street 1',city:'Islamabad'}};
+ await is('checkout validation',call('/orders','POST',{...body,customer:{}},token),400);
+ const o=await is('create order',call('/orders','POST',body,token),201);
+ assert.strictEqual(o.total,300);
+ await is('duplicate submit',call('/orders','POST',body,token),200);
+ assert.strictEqual((await is('product details',call('/products/'+p._id),200)).stock,1);
+ await is('oversell rejected',call('/orders','POST',{...body,key:body.key+'b'},token),409);
+ await is('order history',call('/orders','GET',null,token),200);
+ const t2=(await is('second user',call('/auth/register','POST',{...user,email:'b'+user.email}),201)).token;
+ await is('other user cannot read order',call('/orders/'+o._id,'GET',null,t2),404);
+ await is('admin views orders',call('/admin/orders','GET',null,a),200);
+ await is('skip status rejected',call('/admin/orders/'+o._id,'PATCH',{status:'delivered'},a),409);
+ await is('cancel order',call('/admin/orders/'+o._id,'PATCH',{status:'cancelled'},a),200);
+ assert.strictEqual((await is('stock restored',call('/products/'+p._id),200)).stock,3);
+ await is('delete product',call('/products/'+p._id,'DELETE',null,a),200);
+ console.log(n+' checks passed');
+})().catch(e=>{console.error('FAIL',e.message);process.exit(1)});
